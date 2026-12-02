@@ -8,6 +8,10 @@ Tests under `test/datastream/` cover element order, resource cleanup on completi
 
 `datastream_redesign_test.gleam` checks whole-chunk binary alignment rejection, fail-fast cleanup, bounded broadcast overflow, and consumer cancellation. The Erlang redesign tests coordinate workers with explicit gates to verify parallel ordering and completion. The JavaScript redesign tests run host `for await` loops and check `break`, `throw`, and repeated iterator closure against resource event logs.
 
+## Public API
+
+`test/public_api.txt` lists every public type, constructor, constant and function signature, written by `scripts/public_api.py` from `gleam export package-interface`. CI and `just public-api-check` fail when the API no longer matches the file, so a removed function, a changed signature or a new constructor shows up in review. After an intended change, run `just public-api-update` and commit the file.
+
 ## Generated properties
 
 `test/datastream_metamon_test.gleam` uses metamon to compare the operators with `gleam/list`: `map`, `filter`, `take`, `drop`, `append` and the folds must give what the list functions give for random lists. `test/datastream_chunking_test.gleam` also compares `split` with `string.split` and `string.to_graphemes`, and checks that UTF-8 encode then decode returns the input.
