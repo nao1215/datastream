@@ -1,0 +1,117 @@
+// Public API of datastream, from `gleam export package-interface`.
+// Regenerate with `python3 scripts/public_api.py update` and review the diff:
+// a removed or changed line breaks callers, and so does a new constructor.
+
+module datastream
+  type ArgumentError
+    NotPositive(function: String, argument: String, given: Int)
+    InvalidPrefixSize(given: Int)
+    NegativeFrameLimit(given: Int)
+    BufferLessThanWorkers(max_workers: Int, max_buffer: Int)
+    InvalidDuration(function: String, milliseconds: Int)
+    EmptyDelimiter
+    UnalignedArgument(argument: String, bit_size: Int)
+  type BinaryError
+    IncompleteFrame(expected: #(Int, Int), got: Int)
+    FrameTooLarge(claimed: #(Int, Int), max: Int)
+    UnalignedChunk(bit_size: Int)
+  type BroadcastError
+    QueueLimitExceeded(consumer: Int, max_queue: Int)
+  type RangeError
+    DescendingNotAllowed
+    AscendingNotAllowed
+  type ResourceError(a, b)
+    OpenFailed(reason: a)
+    ReadFailed(reason: a)
+  type Step(a, b)
+    Next(element: a, state: b)
+    Done
+  type Stream(a)
+  fn all(over: Stream(a), satisfying: fn(a) -> Bool) -> Bool
+  fn any(over: Stream(a), satisfying: fn(a) -> Bool) -> Bool
+  fn append(Stream(a), Stream(a)) -> Stream(a)
+  fn broadcast(over: Stream(a), into: Int) -> List(Stream(a))
+  fn broadcast_bounded(over: Stream(a), into: Int, max_queue: Int) -> Result(List(Stream(Result(a, BroadcastError))), ArgumentError)
+  fn buffer(over: Stream(a), prefetch: Int) -> Result(Stream(a), ArgumentError)
+  fn bytes(over: Stream(BitArray)) -> Stream(Result(Int, BinaryError))
+  fn chunks_of(over: Stream(a), into: Int) -> Result(Stream(List(a)), ArgumentError)
+  fn collect_result(Stream(Result(a, b))) -> Result(List(a), b)
+  fn concat(List(Stream(a))) -> Stream(a)
+  fn count(Stream(a)) -> Int
+  fn debounce(over: Stream(a), quiet_for: Int) -> Result(Stream(a), ArgumentError)
+  fn deduplicate_adjacent(Stream(a)) -> Stream(a)
+  fn delimited(over: Stream(BitArray), on: BitArray) -> Result(Stream(Result(BitArray, BinaryError)), ArgumentError)
+  fn drain(Stream(a)) -> Nil
+  fn drop(over: Stream(a), up_to: Int) -> Stream(a)
+  fn drop_while(over: Stream(a), satisfying: fn(a) -> Bool) -> Stream(a)
+  fn each(over: Stream(a), with: fn(a) -> Nil) -> Nil
+  fn each_unordered(over: Stream(a), max_workers: Int, max_buffer: Int, with: fn(a) -> Nil) -> Result(Nil, ArgumentError)
+  fn empty() -> Stream(a)
+  fn filter(over: Stream(a), keeping: fn(a) -> Bool) -> Stream(a)
+  fn filter_map(over: Stream(a), with: fn(a) -> Result(b, c)) -> Stream(b)
+  fn find(over: Stream(a), satisfying: fn(a) -> Bool) -> Result(a, Nil)
+  fn first(Stream(a)) -> Result(a, Nil)
+  fn fixed_size(over: Stream(BitArray), size: Int) -> Result(Stream(Result(BitArray, BinaryError)), ArgumentError)
+  fn flat_map(over: Stream(a), with: fn(a) -> Stream(b)) -> Stream(b)
+  fn flatten(Stream(Stream(a))) -> Stream(a)
+  fn fold(over: Stream(a), from: b, with: fn(b, a) -> b) -> b
+  fn from_bit_array(BitArray) -> Result(Stream(Int), ArgumentError)
+  fn from_dict(gleam/dict.Dict(a, b)) -> Stream(#(a, b))
+  fn from_list(List(a)) -> Stream(a)
+  fn from_option(gleam/option.Option(a)) -> Stream(a)
+  fn from_subject(from: gleam/erlang/process.Subject(a), while: fn() -> Bool) -> Stream(a)
+  fn group_adjacent(over: Stream(a), by: fn(a) -> b) -> Stream(#(b, List(a)))
+  fn interrupt_when(over: Stream(a), signal: Stream(Bool)) -> Stream(a)
+  fn intersperse(over: Stream(a), with: a) -> Stream(a)
+  fn interval(every: Int) -> Result(Stream(Nil), ArgumentError)
+  fn into_subject(over: Stream(a), into: gleam/erlang/process.Subject(a)) -> Nil
+  fn iterate(from: a, with: fn(a) -> a) -> Stream(a)
+  fn last(Stream(a)) -> Result(a, Nil)
+  fn length_prefixed(over: Stream(BitArray), prefix_size: Int, max_frame_size: Int) -> Result(Stream(Result(BitArray, BinaryError)), ArgumentError)
+  fn lines(over: Stream(String)) -> Stream(String)
+  fn map(over: Stream(a), with: fn(a) -> b) -> Stream(b)
+  fn map_ordered(over: Stream(a), max_workers: Int, max_buffer: Int, with: fn(a) -> b) -> Result(Stream(b), ArgumentError)
+  fn map_unordered(over: Stream(a), max_workers: Int, max_buffer: Int, with: fn(a) -> b) -> Result(Stream(b), ArgumentError)
+  fn map_with_state(over: Stream(a), from: b, with: fn(b, a) -> #(b, c)) -> Stream(c)
+  fn merge(streams: List(Stream(a)), max_buffer: Int) -> Result(Stream(a), ArgumentError)
+  fn once(a) -> Stream(a)
+  fn partition_map(over: Stream(a), with: fn(a) -> Result(b, c)) -> #(List(b), List(c))
+  fn partition_result(Stream(Result(a, b))) -> #(List(a), List(b))
+  fn println(Stream(String)) -> Nil
+  fn product_int(Stream(Int)) -> Int
+  fn race(streams: List(Stream(a))) -> Stream(a)
+  fn range(from: Int, to: Int) -> Stream(Int)
+  fn range_descending(from: Int, to: Int) -> Result(Stream(Int), RangeError)
+  fn range_strict(from: Int, to: Int) -> Result(Stream(Int), RangeError)
+  fn rate_limit(over: Stream(a), up_to: Int, every: Int) -> Result(Stream(a), ArgumentError)
+  fn records(over: Stream(String)) -> Stream(List(String))
+  fn reduce(over: Stream(a), with: fn(a, a) -> a) -> Result(a, Nil)
+  fn repeat(a) -> Stream(a)
+  fn resource(open: fn() -> a, next: fn(a) -> Step(b, a), close: fn(a) -> Nil) -> Stream(b)
+  fn sample(over: Stream(a), every: Int) -> Result(Stream(a), ArgumentError)
+  fn scan(over: Stream(a), from: b, with: fn(b, a) -> b) -> Stream(b)
+  fn split(over: Stream(String), on: String) -> Stream(String)
+  fn sum_float(Stream(Float)) -> Float
+  fn sum_int(Stream(Int)) -> Int
+  fn take(over: Stream(a), up_to: Int) -> Stream(a)
+  fn take_while(over: Stream(a), satisfying: fn(a) -> Bool) -> Stream(a)
+  fn tap(over: Stream(a), with: fn(a) -> Nil) -> Stream(a)
+  fn throttle(over: Stream(a), every: Int) -> Result(Stream(a), ArgumentError)
+  fn ticks(every: Int) -> Result(Stream(Int), ArgumentError)
+  fn timeout(over: Stream(a), within: Int) -> Result(Stream(Result(a, Nil)), ArgumentError)
+  fn to_bit_array(Stream(BitArray)) -> BitArray
+  fn to_list(Stream(a)) -> List(a)
+  fn to_string(Stream(String)) -> String
+  fn to_string_join(stream: Stream(String), with: String) -> String
+  fn to_string_tree(Stream(String)) -> gleam/string_tree.StringTree
+  fn to_string_tree_join(stream: Stream(String), with: String) -> gleam/string_tree.StringTree
+  fn try_each(over: Stream(a), with: fn(a) -> Result(Nil, b)) -> Result(Nil, b)
+  fn try_resource(open: fn() -> Result(a, b), next: fn(a) -> Step(Result(c, d), a), close: fn(a) -> Nil) -> Stream(Result(c, ResourceError(b, d)))
+  fn unfold(from: a, with: fn(a) -> Step(b, a)) -> Stream(b)
+  fn unzip(Stream(#(a, b))) -> #(Stream(a), Stream(b))
+  fn utf8_decode(over: Stream(BitArray)) -> Stream(Result(String, Nil))
+  fn utf8_decode_lossy(over: Stream(BitArray)) -> Stream(String)
+  fn utf8_encode(over: Stream(String)) -> Stream(BitArray)
+  fn window_time(over: Stream(a), span: Int) -> Result(Stream(List(a)), ArgumentError)
+  fn zip(Stream(a), Stream(b)) -> Stream(#(a, b))
+  fn zip_with(Stream(a), Stream(b), with: fn(a, b) -> c) -> Stream(c)
