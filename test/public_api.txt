@@ -91,6 +91,7 @@ module datastream
   fn sample(over: Stream(a), every: Int) -> Result(Stream(a), ArgumentError)
   fn scan(over: Stream(a), from: b, with: fn(b, a) -> b) -> Stream(b)
   fn split(over: Stream(String), on: String) -> Stream(String)
+  fn step(Stream(a)) -> Step(a, Stream(a))
   fn sum_float(Stream(Float)) -> Float
   fn sum_int(Stream(Int)) -> Int
   fn take(over: Stream(a), up_to: Int) -> Stream(a)

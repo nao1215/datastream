@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `step` pulls one element and returns `Next(element, rest)`, or `Done`. `rest` continues after the pulled element, so a stream can be read one element at a time, for example one element of an infinite stream per round of a `fold`. (#269)
+
+### Performance
+
+- `drop` returns the upstream's continuation once the prefix is skipped. Each nested `drop` used to add a layer that every later element passed through, so `first` followed by `drop(_, 1)` in a loop took cubic time.
+
 ## [0.23.0] - 2026-11-23
 
 ### Changed

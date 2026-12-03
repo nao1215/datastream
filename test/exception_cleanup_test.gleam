@@ -375,3 +375,36 @@ pub fn random_pipelines_close_every_resource_once_test() {
   // The generator must exercise the raising path.
   assert raised > 20
 }
+
+pub fn step_leaves_resource_open_until_rest_is_consumed_test() {
+  ledger_reset()
+  let assert Next(0, rest) = datastream.step(counted(3))
+  assert ledger_report() == #(1, 1)
+  assert datastream.to_list(rest) == [1, 2]
+  assert_closed_once(1)
+  assert notes() == [3]
+}
+
+pub fn step_rest_closed_by_take_zero_drain_test() {
+  ledger_reset()
+  let assert Next(0, rest) = datastream.step(counted(3))
+  rest |> datastream.take(0) |> datastream.drain
+  assert_closed_once(1)
+  assert notes() == [1]
+}
+
+pub fn step_raise_closes_resource_once_test() {
+  ledger_reset()
+  let result = rescue(fn() { counted(5) |> explode_at(0) |> datastream.step })
+  assert result == Error(Nil)
+  assert_closed_once(1)
+}
+
+pub fn raise_while_consuming_step_rest_closes_resource_once_test() {
+  ledger_reset()
+  let assert Next(0, rest) = datastream.step(counted(5))
+  let result = rescue(fn() { rest |> explode_at(2) |> datastream.to_list })
+  assert result == Error(Nil)
+  assert_closed_once(1)
+  assert notes() == [3]
+}
