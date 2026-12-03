@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-04
+
 ### Added
 
 - `step` pulls one element and returns `Next(element, rest)`, or `Done`. `rest` continues after the pulled element, so a stream can be read one element at a time, for example one element of an infinite stream per round of a `fold`. (#269)
