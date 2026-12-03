@@ -465,23 +465,22 @@ pub fn drop(over stream: Stream(a), up_to count: Int) -> Stream(a) {
 }
 
 fn stream_drop_active(stream: Stream(a), count: Int) -> Stream(a) {
-  make(pull: fn() { stream_drop_pull(stream, count) }, close: fn() {
-    close(stream)
-  })
+  case count {
+    0 -> stream
+    _ ->
+      make(pull: fn() { stream_drop_pull(stream, count) }, close: fn() {
+        close(stream)
+      })
+  }
 }
 
+// After the prefix, return the upstream's own continuation so later
+// elements skip the `drop` layer.
 fn stream_drop_pull(stream: Stream(a), count: Int) -> Step(a, Stream(a)) {
-  case count {
-    0 ->
-      case pull(stream) {
-        Next(element, rest) -> Next(element, stream_drop_active(rest, 0))
-        Done -> Done
-      }
-    _ ->
-      case pull(stream) {
-        Next(_, rest) -> stream_drop_pull(rest, count - 1)
-        Done -> Done
-      }
+  case pull(stream) {
+    Next(_, rest) if count == 1 -> pull(rest)
+    Next(_, rest) -> stream_drop_pull(rest, count - 1)
+    Done -> Done
   }
 }
 
@@ -1792,6 +1791,27 @@ pub fn first(stream: Stream(a)) -> Result(a, Nil) {
     }
     Done -> Error(Nil)
   }
+}
+
+/// Pull one element and return it with the rest of the stream.
+///
+/// Return `Next(element, rest)`, or `Done` for empty input. `rest` starts after `element`, so passing it to `step` or to a terminal operation does not run the pulled elements again. Use it to read one element at a time, for example one element of an infinite stream per round of a `fold`. `first` followed by `drop(_, 1)` starts a new run on every call.
+///
+/// After `Next`, a `resource` stays open until `rest` reaches `Done` or a terminal operation stops early on it. `rest` holds the live resource state, so consume it once. To close it without reading further, use `rest |> take(0) |> drain`.
+///
+/// ## Examples
+///
+/// ```gleam
+/// let assert Next(a, rest) = from_list([1, 2, 3]) |> step
+/// let assert Next(b, rest) = step(rest)
+/// #(a, b, to_list(rest))
+/// // #(1, 2, [3])
+/// empty() |> step
+/// // Done
+/// ```
+pub fn step(stream: Stream(a)) -> Step(a, Stream(a)) {
+  use <- cleanup.guard
+  pull(stream)
 }
 
 /// Consume the stream and return its last element.

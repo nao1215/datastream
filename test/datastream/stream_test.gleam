@@ -118,6 +118,55 @@ pub fn drop_skips_first_n_test() {
   |> should.equal([2, 3])
 }
 
+pub fn drop_layered_many_times_test() {
+  list.repeat(1, times: 500)
+  |> list.fold(datastream.range(from: 0, to: 1000), datastream.drop)
+  |> datastream.to_list
+  |> should.equal(datastream.to_list(datastream.range(from: 500, to: 1000)))
+}
+
+pub fn step_returns_head_and_rest_test() {
+  let assert Next(a, rest) = datastream.step(datastream.from_list([1, 2, 3]))
+  let assert Next(b, rest) = datastream.step(rest)
+  a |> should.equal(1)
+  b |> should.equal(2)
+  datastream.to_list(rest) |> should.equal([3])
+}
+
+pub fn step_on_empty_is_done_test() {
+  datastream.step(datastream.empty()) |> should.equal(Done)
+}
+
+pub fn step_after_last_element_is_done_test() {
+  let assert Next(1, rest) = datastream.step(datastream.once(1))
+  datastream.step(rest) |> should.equal(Done)
+}
+
+pub fn step_through_infinite_stream_inside_fold_test() {
+  // #269: draw one element of an infinite cycle per element of another
+  // stream. Each `step` continues where the previous one stopped.
+  let cycle =
+    datastream.repeat(Nil)
+    |> datastream.flat_map(fn(_) { datastream.from_list([1, 2, 3]) })
+  let #(_, picked) =
+    datastream.range(from: 1, to: 8)
+    |> datastream.fold(from: #(cycle, []), with: fn(acc, _) {
+      let #(rest, picked) = acc
+      let assert Next(x, rest) = datastream.step(rest)
+      #(rest, [x, ..picked])
+    })
+  picked |> should.equal([1, 3, 2, 1, 3, 2, 1])
+}
+
+pub fn step_rest_works_with_other_terminals_test() {
+  let assert Next(head, rest) =
+    datastream.range(from: 1, to: 5)
+    |> datastream.map(fn(x) { x * 10 })
+    |> datastream.step
+  head |> should.equal(10)
+  datastream.sum_int(rest) |> should.equal(90)
+}
+
 pub fn drop_zero_is_identity_test() {
   from_list([1, 2, 3])
   |> datastream.drop(up_to: 0)
