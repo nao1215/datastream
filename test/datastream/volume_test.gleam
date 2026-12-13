@@ -141,7 +141,8 @@ pub fn text_split_without_delimiter_over_many_chunks_is_linear_test() {
   datastream.repeat("0123456789")
   |> datastream.take(up_to: 200_000)
   |> datastream.split(on: ",")
-  |> datastream.map(string.byte_size)
+  |> datastream.map(bit_array.from_string)
+  |> datastream.map(bit_array.byte_size)
   |> datastream.to_list
   |> should.equal([2_000_000])
 }

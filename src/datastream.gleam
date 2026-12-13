@@ -2361,8 +2361,8 @@ fn text_split_pull(state: Split) -> Step(String, Stream(String)) {
       let #(recent, older) =
         core_keep_newest(
           chunks,
-          holding: string.byte_size(state.delimiter) - 1,
-          measured_by: string.byte_size,
+          holding: text_byte_size(state.delimiter) - 1,
+          measured_by: text_byte_size,
         )
       let state =
         Split(
@@ -2388,6 +2388,13 @@ fn text_split_pull(state: Split) -> Step(String, Stream(String)) {
       }
     }
   }
+}
+
+// UTF-8 size of `text`. `string.byte_size` is deprecated from
+// gleam_stdlib 1.3, and its replacement `string.code_unit_size` does not
+// exist in the older stdlib versions this package still supports.
+fn text_byte_size(text: String) -> Int {
+  bit_array.byte_size(bit_array.from_string(text))
 }
 
 /// `pending` holds the complete graphemes of the chunks read so far;
