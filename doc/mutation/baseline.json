@@ -62,7 +62,7 @@
 {"file":"src/datastream.gleam","line":2284,"column":44,"function":"split","mutator":"False -> True","text":"\"\" -> text_graphemes_active(stream, [], \"\", False)","status":"KILLED"},
 {"file":"src/datastream.gleam","line":2292,"column":16,"function":"split","mutator":"False -> True","text":"has_seen_input: False,","status":"KILLED"},
 {"file":"src/datastream.gleam","line":2336,"column":16,"function":"text_split_pull","mutator":"True -> False","text":"has_seen_input: True,","status":"KILLED"},
-{"file":"src/datastream.gleam","line":2344,"column":43,"function":"text_split_pull","mutator":"- -> +","text":"holding: string.byte_size(state.delimiter) - 1,","status":"LIVED"},
+{"file":"src/datastream.gleam","line":2364,"column":41,"function":"text_split_pull","mutator":"- -> +","text":"holding: text_byte_size(state.delimiter) - 1,","status":"LIVED"},
 {"file":"src/datastream.gleam","line":2357,"column":58,"function":"text_split_pull","mutator":"True -> False","text":"Split(..state, source:, unscanned: chunk, has_seen_input: True),","status":"KILLED"},
 {"file":"src/datastream.gleam","line":2406,"column":54,"function":"text_graphemes_pull","mutator":"True -> False","text":"_ -> Next(tail, text_graphemes_active(source, [], \"\", True))","status":"KILLED"},
 {"file":"src/datastream.gleam","line":2411,"column":53,"function":"text_graphemes_pull","mutator":"False -> True","text":"text_graphemes_pull(source_rest, complete, new_tail, False)","status":"KILLED"},
