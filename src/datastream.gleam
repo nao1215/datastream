@@ -2527,25 +2527,9 @@ fn text_is_continuation(lead: Int, seen: Int, byte: Int) -> Bool {
 /// // "ab"
 /// ```
 pub fn utf8_decode_lossy(over stream: Stream(BitArray)) -> Stream(String) {
-  text_utf8_decode_lossy_active(utf8_decode(over: stream))
-}
-
-fn text_utf8_decode_lossy_active(
-  source: Stream(Result(String, Nil)),
-) -> Stream(String) {
-  Stream(pull: fn() { text_utf8_decode_lossy_pull(source) }, close: fn() {
-    close(source)
-  })
-}
-
-fn text_utf8_decode_lossy_pull(
-  source: Stream(Result(String, Nil)),
-) -> Step(String, Stream(String)) {
-  case pull(source) {
-    Done -> Done
-    Next(Ok(text), rest) -> Next(text, text_utf8_decode_lossy_active(rest))
-    Next(Error(Nil), rest) -> text_utf8_decode_lossy_pull(rest)
-  }
+  stream
+  |> utf8_decode
+  |> filter_map(with: fn(decoded) { decoded })
 }
 
 /// Encode each string as one UTF-8 binary element.
