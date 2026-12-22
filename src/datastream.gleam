@@ -59,7 +59,7 @@ pub type BroadcastError {
 
 /// Create a stream with no elements.
 pub fn empty() -> Stream(a) {
-  make(pull: fn() { Done }, close: noop)
+  Stream(pull: fn() { Done }, close: noop)
 }
 
 /// Describe a lazy stream of elements.
@@ -68,6 +68,8 @@ pub fn empty() -> Stream(a) {
 ///
 /// Construct streams with `unfold`, `resource`, or the other source functions.
 pub opaque type Stream(a) {
+  // Whoever stops before `pull` returns `Done` calls `close`. A stream that
+  // returned `Done` has closed itself and must not be closed again.
   Stream(pull: fn() -> Step(a, Stream(a)), close: fn() -> Nil)
 }
 
@@ -95,22 +97,6 @@ pub fn unfold(from state: s, with step: fn(s) -> Step(a, s)) -> Stream(a) {
   )
 }
 
-/// Build a stream from explicit `pull` and `close` callbacks.
-///
-/// Used by combinators that need to forward the upstream's `close` to
-/// downstream consumers, and by `resource` to expose a real-world
-/// handle as a stream. The `close` callback is called by terminals or
-/// combinators that interrupt evaluation before the source returns
-/// `Done`; combinators that observe a `Done` already know the upstream
-/// has closed itself, so they MUST NOT call `close` again on that path.
-///
-fn make(
-  pull pull: fn() -> Step(a, Stream(a)),
-  close close: fn() -> Nil,
-) -> Stream(a) {
-  Stream(pull: pull, close: close)
-}
-
 /// Build a stream with open, next, and close callbacks.
 ///
 /// `open` runs on the first pull. Each terminal operation starts a fresh run. A pipeline that is never pulled, including one consumed through `take(up_to: 0)`, leaves the resource unopened.
@@ -123,7 +109,7 @@ pub fn resource(
   next next: fn(s) -> Step(a, s),
   close close: fn(s) -> Nil,
 ) -> Stream(a) {
-  make(pull: fn() { start_resource(open(), next, close) }, close: noop)
+  Stream(pull: fn() { start_resource(open(), next, close) }, close: noop)
 }
 
 // One cell per run holds the cleanup for the latest state, so the state is
@@ -350,7 +336,7 @@ pub fn try_resource(
         Next(Error(ReadFailed(reason)), next_state)
     }
   }
-  make(
+  Stream(
     pull: fn() {
       case open() {
         Ok(state) -> start_resource(state, next, close)
@@ -365,7 +351,7 @@ pub fn try_resource(
 
 /// Apply `transform` to each element, preserving order.
 pub fn map(over stream: Stream(a), with transform: fn(a) -> b) -> Stream(b) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Next(element, rest) ->
@@ -382,7 +368,7 @@ pub fn filter(
   over stream: Stream(a),
   keeping predicate: fn(a) -> Bool,
 ) -> Stream(a) {
-  make(pull: fn() { stream_filter_pull(stream, predicate) }, close: fn() {
+  Stream(pull: fn() { stream_filter_pull(stream, predicate) }, close: fn() {
     close(stream)
   })
 }
@@ -405,7 +391,7 @@ fn stream_filter_pull(
 ///
 /// Zero or negative counts produce an empty stream. Consuming that stream does not open a fresh lazy resource. For an already active shared broadcast consumer, it releases that consumer when pulled.
 pub fn take(over stream: Stream(a), up_to count: Int) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       case count <= 0 {
         True -> {
@@ -431,7 +417,7 @@ pub fn drop(over stream: Stream(a), up_to count: Int) -> Stream(a) {
   case count <= 0 {
     True -> stream
     False ->
-      make(pull: fn() { stream_drop_pull(stream, count) }, close: fn() {
+      Stream(pull: fn() { stream_drop_pull(stream, count) }, close: fn() {
         close(stream)
       })
   }
@@ -454,7 +440,7 @@ pub fn take_while(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Next(element, rest) ->
@@ -477,7 +463,7 @@ pub fn drop_while(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Stream(a) {
-  make(pull: fn() { stream_drop_while_pull(stream, predicate) }, close: fn() {
+  Stream(pull: fn() { stream_drop_while_pull(stream, predicate) }, close: fn() {
     close(stream)
   })
 }
@@ -500,7 +486,7 @@ fn stream_drop_while_pull(
 ///
 /// The second source starts only after the first finishes. If the first is infinite, the second is never opened. Early termination closes the active source.
 pub fn append(first: Stream(a), second: Stream(a)) -> Stream(a) {
-  make(pull: fn() { stream_append_pull(first, second) }, close: fn() {
+  Stream(pull: fn() { stream_append_pull(first, second) }, close: fn() {
     close(first)
   })
 }
@@ -531,7 +517,7 @@ pub fn filter_map(
   over stream: Stream(a),
   with transform: fn(a) -> Result(b, error),
 ) -> Stream(b) {
-  make(pull: fn() { stream_filter_map_pull(stream, transform) }, close: fn() {
+  Stream(pull: fn() { stream_filter_map_pull(stream, transform) }, close: fn() {
     close(stream)
   })
 }
@@ -565,7 +551,7 @@ fn stream_flat_map_active(
   outer: Stream(a),
   transform: fn(a) -> Stream(b),
 ) -> Stream(b) {
-  make(
+  Stream(
     pull: fn() { stream_flat_map_pull(inner, outer, transform) },
     close: fn() {
       stream_close_optional(inner)
@@ -625,7 +611,7 @@ fn stream_concat_active(
   active: Stream(a),
   remaining: List(Stream(a)),
 ) -> Stream(a) {
-  make(pull: fn() { stream_concat_pull(active, remaining) }, close: fn() {
+  Stream(pull: fn() { stream_concat_pull(active, remaining) }, close: fn() {
     close(active)
   })
 }
@@ -652,7 +638,7 @@ pub fn scan(
   from initial: b,
   with step: fn(b, a) -> b,
 ) -> Stream(b) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Next(element, rest) -> {
@@ -674,7 +660,7 @@ pub fn map_with_state(
   from initial: state,
   with step: fn(state, a) -> #(state, b),
 ) -> Stream(b) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Next(element, rest) -> {
@@ -705,7 +691,7 @@ pub fn zip_with(
   right: Stream(b),
   with combiner: fn(a, b) -> c,
 ) -> Stream(c) {
-  make(pull: fn() { stream_zip_pull(left, right, combiner) }, close: fn() {
+  Stream(pull: fn() { stream_zip_pull(left, right, combiner) }, close: fn() {
     close(right)
     close(left)
   })
@@ -740,7 +726,7 @@ fn stream_zip_pull(
 ///
 /// Empty and single-element streams are unchanged.
 pub fn intersperse(over stream: Stream(a), with separator: a) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Done -> Done
@@ -756,7 +742,7 @@ fn stream_intersperse_awaiting_separator(
   stream: Stream(a),
   separator: a,
 ) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       case pull(stream) {
         Done -> Done
@@ -773,7 +759,7 @@ fn stream_intersperse_pending(
   stream: Stream(a),
   separator: a,
 ) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       Next(pending, stream_intersperse_awaiting_separator(stream, separator))
     },
@@ -795,7 +781,7 @@ pub fn deduplicate_adjacent(stream: Stream(a)) -> Stream(a) {
 }
 
 fn stream_deduplicate_active(stream: Stream(a), last: Option(a)) -> Stream(a) {
-  make(pull: fn() { stream_deduplicate_pull(stream, last) }, close: fn() {
+  Stream(pull: fn() { stream_deduplicate_pull(stream, last) }, close: fn() {
     close(stream)
   })
 }
@@ -850,7 +836,7 @@ type BufferState(a) {
 }
 
 fn stream_buffer_active(state: BufferState(a)) -> Stream(a) {
-  make(pull: fn() { stream_buffer_pull(state) }, close: fn() {
+  Stream(pull: fn() { stream_buffer_pull(state) }, close: fn() {
     stream_close_optional(state.upstream)
   })
 }
@@ -905,7 +891,7 @@ fn stream_interrupt_active(
   stream: Stream(a),
   signal: Option(Stream(Bool)),
 ) -> Stream(a) {
-  make(pull: fn() { stream_interrupt_pull(stream, signal) }, close: fn() {
+  Stream(pull: fn() { stream_interrupt_pull(stream, signal) }, close: fn() {
     stream_close_optional(signal)
     close(stream)
   })
@@ -1074,7 +1060,7 @@ fn stream_broadcast_state(
 // The first pull creates a cell that finishes the consumer if the terminal
 // reading it raises. A consumer that is never pulled holds no cell.
 fn stream_broadcast_member(shared: Shared(a), consumer_id: Int) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       let cell =
         cleanup.new(fn() { stream_broadcast_finish(shared, consumer_id) })
@@ -1089,7 +1075,7 @@ fn stream_broadcast_consumer(
   consumer_id: Int,
   cell: cleanup.Cell,
 ) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() {
       cleanup.touch(cell)
       case stream_broadcast_pull(shared, consumer_id) {
@@ -1531,7 +1517,7 @@ fn stream_chunks_active(
   count: Int,
   size: Int,
 ) -> Stream(List(a)) {
-  make(
+  Stream(
     pull: fn() { stream_chunks_pull(source, buffer, count, size) },
     close: fn() { close(source) },
   )
@@ -1577,7 +1563,7 @@ fn stream_group_active(
   buffer: List(a),
   key: fn(a) -> k,
 ) -> Stream(#(k, List(a))) {
-  make(
+  Stream(
     pull: fn() { stream_group_pull(source, current_key, buffer, key) },
     close: fn() { close(source) },
   )
@@ -1978,7 +1964,7 @@ type LinesState {
 }
 
 fn text_lines_active(state: LinesState) -> Stream(String) {
-  make(pull: fn() { text_lines_pull(state) }, close: fn() {
+  Stream(pull: fn() { text_lines_pull(state) }, close: fn() {
     core_close_unless_drained(state.source, drained: state.source_drained)
   })
 }
@@ -2101,7 +2087,7 @@ fn text_records_active(
   reversed_lines: List(String),
   source_drained: Bool,
 ) -> Stream(List(String)) {
-  make(
+  Stream(
     pull: fn() { text_records_pull(source, reversed_lines, source_drained) },
     close: fn() { core_close_unless_drained(source, drained: source_drained) },
   )
@@ -2188,7 +2174,7 @@ type Split {
 }
 
 fn text_split_active(state: Split) -> Stream(String) {
-  make(pull: fn() { text_split_pull(state) }, close: fn() {
+  Stream(pull: fn() { text_split_pull(state) }, close: fn() {
     close(state.source)
   })
 }
@@ -2263,7 +2249,7 @@ fn text_graphemes_active(
   tail: String,
   source_drained: Bool,
 ) -> Stream(String) {
-  make(
+  Stream(
     pull: fn() { text_graphemes_pull(source, pending, tail, source_drained) },
     close: fn() { core_close_unless_drained(source, drained: source_drained) },
   )
@@ -2365,7 +2351,7 @@ fn text_utf8_decode_active(
   buffer: BitArray,
   source_drained: Bool,
 ) -> Stream(Result(String, Nil)) {
-  make(
+  Stream(
     pull: fn() { text_utf8_decode_pull(source, buffer, source_drained) },
     close: fn() { core_close_unless_drained(source, drained: source_drained) },
   )
@@ -2547,7 +2533,7 @@ pub fn utf8_decode_lossy(over stream: Stream(BitArray)) -> Stream(String) {
 fn text_utf8_decode_lossy_active(
   source: Stream(Result(String, Nil)),
 ) -> Stream(String) {
-  make(pull: fn() { text_utf8_decode_lossy_pull(source) }, close: fn() {
+  Stream(pull: fn() { text_utf8_decode_lossy_pull(source) }, close: fn() {
     close(source)
   })
 }
@@ -2662,7 +2648,7 @@ fn binary_bytes_active(
   source: Stream(BitArray),
   buffer: BitArray,
 ) -> Stream(Result(Int, BinaryError)) {
-  make(pull: fn() { binary_bytes_pull(source, buffer) }, close: fn() {
+  Stream(pull: fn() { binary_bytes_pull(source, buffer) }, close: fn() {
     close(source)
   })
 }
@@ -2756,7 +2742,7 @@ type LengthPrefixed {
 fn binary_length_prefixed_active(
   state: LengthPrefixed,
 ) -> Stream(Result(BitArray, BinaryError)) {
-  make(pull: fn() { binary_length_prefixed_pull(state) }, close: fn() {
+  Stream(pull: fn() { binary_length_prefixed_pull(state) }, close: fn() {
     close(state.source)
   })
 }
@@ -2902,7 +2888,7 @@ type Delimited {
 fn binary_delimited_active(
   state: Delimited,
 ) -> Stream(Result(BitArray, BinaryError)) {
-  make(pull: fn() { binary_delimited_pull(state) }, close: fn() {
+  Stream(pull: fn() { binary_delimited_pull(state) }, close: fn() {
     close(state.source)
   })
 }
@@ -3012,7 +2998,7 @@ fn binary_fixed_size_active(
   buffered: Buffered,
   size: Int,
 ) -> Stream(Result(BitArray, BinaryError)) {
-  make(
+  Stream(
     pull: fn() { binary_fixed_size_pull(source, buffered, size) },
     close: fn() { close(source) },
   )
@@ -3200,7 +3186,7 @@ fn erlang_source_timeout_active(
   upstream: Pump(a),
   milliseconds: Int,
 ) -> Stream(Result(a, Nil)) {
-  make(
+  Stream(
     pull: fn() { erlang_source_timeout_pull(upstream, milliseconds) },
     close: fn() { pump_stop_pump(upstream) },
   )
@@ -3286,7 +3272,7 @@ fn time_build_debounce_stream(
   state: DebounceState(a),
   milliseconds: Int,
 ) -> Stream(a) {
-  make(pull: fn() { time_debounce_step(state, milliseconds) }, close: fn() {
+  Stream(pull: fn() { time_debounce_step(state, milliseconds) }, close: fn() {
     time_maybe_stop(state.upstream, state.upstream_done)
   })
 }
@@ -3392,7 +3378,7 @@ fn time_build_throttle_stream(
   state: ThrottleState(a),
   milliseconds: Int,
 ) -> Stream(a) {
-  make(pull: fn() { time_throttle_step(state, milliseconds) }, close: fn() {
+  Stream(pull: fn() { time_throttle_step(state, milliseconds) }, close: fn() {
     pump_stop_pump(state.upstream)
   })
 }
@@ -3489,7 +3475,7 @@ fn time_build_sample_stream(
   state: SampleState(a),
   milliseconds: Int,
 ) -> Stream(a) {
-  make(pull: fn() { time_sample_step(state, milliseconds) }, close: fn() {
+  Stream(pull: fn() { time_sample_step(state, milliseconds) }, close: fn() {
     time_maybe_stop(state.upstream, state.upstream_done)
   })
 }
@@ -3591,7 +3577,7 @@ fn time_build_rate_limit_stream(
   count: Int,
   milliseconds: Int,
 ) -> Stream(a) {
-  make(
+  Stream(
     pull: fn() { time_rate_limit_step(state, count, milliseconds) },
     close: fn() { pump_stop_pump(state.upstream) },
   )
@@ -3676,7 +3662,7 @@ fn time_build_window_stream(
   state: WindowState(a),
   milliseconds: Int,
 ) -> Stream(List(a)) {
-  make(pull: fn() { time_window_step(state, milliseconds) }, close: fn() {
+  Stream(pull: fn() { time_window_step(state, milliseconds) }, close: fn() {
     time_maybe_stop(state.upstream, state.upstream_done)
   })
 }
@@ -3867,7 +3853,7 @@ fn parallel_map(
       max_buffer:,
       order:,
     )
-  make(
+  Stream(
     pull: fn() {
       let mailbox = pump_new_mailbox()
       let reaper = pump_start_reaper()
@@ -3897,7 +3883,7 @@ fn parallel_map(
 
 @target(erlang)
 fn parallel_map_active(run: MapRun(a, b)) -> Stream(b) {
-  make(pull: fn() { parallel_map_step(run) }, close: fn() {
+  Stream(pull: fn() { parallel_map_step(run) }, close: fn() {
     parallel_map_abort(run)
   })
 }
@@ -4085,7 +4071,7 @@ pub fn merge(
     "max_buffer",
     max_buffer,
   ))
-  make(
+  Stream(
     pull: fn() {
       parallel_merge_step(parallel_start_merge(streams, max_buffer))
     },
@@ -4126,7 +4112,7 @@ fn parallel_watch_all(workers: List(#(Int, Worker))) -> Dict(Monitor, Int) {
 
 @target(erlang)
 fn parallel_merge_active(run: MergeRun(a)) -> Stream(a) {
-  make(pull: fn() { parallel_merge_step(run) }, close: fn() {
+  Stream(pull: fn() { parallel_merge_step(run) }, close: fn() {
     parallel_stop_all(run.cell, run.workers, run.mailbox)
   })
 }
@@ -4268,7 +4254,7 @@ pub fn race(streams streams: List(Stream(a))) -> Stream(a) {
   case streams {
     [] -> empty()
     _ ->
-      make(
+      Stream(
         pull: fn() { parallel_race_step(parallel_start_race(streams)) },
         close: fn() { list.each(streams, close) },
       )
@@ -4296,7 +4282,7 @@ fn parallel_start_race(streams: List(Stream(a))) -> RaceState(a) {
 
 @target(erlang)
 fn parallel_race_active(state: RaceState(a)) -> Stream(a) {
-  make(pull: fn() { parallel_race_step(state) }, close: fn() {
+  Stream(pull: fn() { parallel_race_step(state) }, close: fn() {
     case state {
       RaceWaiting(mailbox:, cell:, workers:, ..) ->
         parallel_stop_all(cell, workers, mailbox)
@@ -4610,7 +4596,7 @@ fn pump_on_first_pull(
   context context: String,
   begin begin: fn(Pump(a), Int) -> Step(b, Stream(b)),
 ) -> Stream(b) {
-  make(
+  Stream(
     pull: fn() {
       let mailbox = pump_new_mailbox()
       let worker = pump_spawn_pump(over: stream, into: mailbox, tagged: Nil)
