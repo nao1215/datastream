@@ -745,14 +745,14 @@ pub fn intersperse(over stream: Stream(a), with separator: a) -> Stream(a) {
       case pull(stream) {
         Done -> Done
         Next(first, rest) ->
-          Next(first, stream_intersperse_awaiting_sep(rest, separator))
+          Next(first, stream_intersperse_awaiting_separator(rest, separator))
       }
     },
     close: fn() { close(stream) },
   )
 }
 
-fn stream_intersperse_awaiting_sep(
+fn stream_intersperse_awaiting_separator(
   stream: Stream(a),
   separator: a,
 ) -> Stream(a) {
@@ -775,7 +775,7 @@ fn stream_intersperse_pending(
 ) -> Stream(a) {
   make(
     pull: fn() {
-      Next(pending, stream_intersperse_awaiting_sep(stream, separator))
+      Next(pending, stream_intersperse_awaiting_separator(stream, separator))
     },
     close: fn() { close(stream) },
   )
@@ -825,11 +825,7 @@ pub fn buffer(
   over stream: Stream(a),
   prefetch capacity: Int,
 ) -> Result(Stream(a), ArgumentError) {
-  use _ <- result.try(check_positive_argument("buffer", "prefetch", capacity))
-  Ok(stream_new_buffer(stream, capacity))
-}
-
-fn stream_new_buffer(stream: Stream(a), capacity: Int) -> Stream(a) {
+  use Nil <- result.map(check_positive_argument("buffer", "prefetch", capacity))
   stream_buffer_active(BufferState(
     upstream: Some(stream),
     front: [],
@@ -1018,18 +1014,18 @@ pub fn broadcast_bounded(
   into count: Int,
   max_queue max_queue: Int,
 ) -> Result(List(Stream(Result(a, BroadcastError))), ArgumentError) {
-  use _ <- result.try(check_positive_argument(
+  use Nil <- result.map(check_positive_argument(
     "broadcast_bounded",
     "max_queue",
     max_queue,
   ))
-  Ok(stream_start_broadcast(
+  stream_start_broadcast(
     map(over: stream, with: Ok),
     count,
     Limited(max_queue, fn(consumer, limit) {
       Error(QueueLimitExceeded(consumer:, max_queue: limit))
     }),
-  ))
+  )
 }
 
 fn stream_start_broadcast(
@@ -1525,8 +1521,8 @@ pub fn chunks_of(
   over stream: Stream(a),
   into size: Int,
 ) -> Result(Stream(List(a)), ArgumentError) {
-  use _ <- result.try(check_positive_argument("chunks_of", "into", size))
-  Ok(stream_chunks_active(stream, [], 0, size))
+  use Nil <- result.map(check_positive_argument("chunks_of", "into", size))
+  stream_chunks_active(stream, [], 0, size)
 }
 
 fn stream_chunks_active(
@@ -1555,14 +1551,11 @@ fn stream_chunks_pull(
       }
     Next(element, rest) -> {
       let new_count = count + 1
-      let stream_new_buffer = [element, ..buffer]
+      let buffer = [element, ..buffer]
       case new_count >= size {
         True ->
-          Next(
-            list.reverse(stream_new_buffer),
-            stream_chunks_active(rest, [], 0, size),
-          )
-        False -> stream_chunks_pull(rest, stream_new_buffer, new_count, size)
+          Next(list.reverse(buffer), stream_chunks_active(rest, [], 0, size))
+        False -> stream_chunks_pull(rest, buffer, new_count, size)
       }
     }
   }
@@ -1605,9 +1598,9 @@ fn stream_group_pull(
     Next(element, rest) -> {
       let element_key = key(element)
       case current_key {
-        Some(prev_key) if prev_key != element_key ->
+        Some(previous_key) if previous_key != element_key ->
           Next(
-            #(prev_key, list.reverse(buffer)),
+            #(previous_key, list.reverse(buffer)),
             stream_group_active(rest, Some(element_key), [element], key),
           )
         Some(_) ->
@@ -1641,9 +1634,7 @@ pub fn to_string(stream: Stream(String)) -> String {
 /// Return an empty tree for empty input. The input must terminate.
 pub fn to_string_tree(stream: Stream(String)) -> StringTree {
   stream
-  |> fold(from: string_tree.new(), with: fn(accumulator, chunk) {
-    string_tree.append(accumulator, chunk)
-  })
+  |> fold(from: string_tree.new(), with: string_tree.append)
 }
 
 /// Join every string element with a separator between adjacent elements.
@@ -1674,8 +1665,8 @@ pub fn to_string_tree_join(
         case seen {
           False -> #(string_tree.append(tree, chunk), True)
           True -> {
-            let with_sep = string_tree.append(tree, separator)
-            #(string_tree.append(with_sep, chunk), True)
+            let with_separator = string_tree.append(tree, separator)
+            #(string_tree.append(with_separator, chunk), True)
           }
         }
       },
@@ -1688,9 +1679,7 @@ pub fn to_string_tree_join(
 /// Return `<<>>` for empty input. The input must terminate.
 pub fn to_bit_array(stream: Stream(BitArray)) -> BitArray {
   stream
-  |> fold(from: bytes_tree.new(), with: fn(accumulator, chunk) {
-    bytes_tree.append(accumulator, chunk)
-  })
+  |> fold(from: bytes_tree.new(), with: bytes_tree.append)
   |> bytes_tree.to_bit_array
 }
 
@@ -1866,17 +1855,17 @@ pub fn product_int(stream: Stream(Int)) -> Int {
 /// On an error, close the remaining stream and return that error. Empty input returns `Ok([])`. Use `partition_result` to keep errors and continue.
 pub fn collect_result(stream: Stream(Result(a, e))) -> Result(List(a), e) {
   use <- cleanup.guard
-  terminal_do_collect_result(stream, [])
+  terminal_collect_result(stream, [])
 }
 
-fn terminal_do_collect_result(
+fn terminal_collect_result(
   stream: Stream(Result(a, e)),
   accumulator: List(a),
 ) -> Result(List(a), e) {
   case pull(stream) {
     Done -> Ok(list.reverse(accumulator))
     Next(Ok(value), rest) ->
-      terminal_do_collect_result(rest, [value, ..accumulator])
+      terminal_collect_result(rest, [value, ..accumulator])
     Next(Error(error), rest) -> {
       close(rest)
       Error(error)
@@ -2028,16 +2017,9 @@ fn text_split_chunk_into_lines(state: LinesState, chunk: String) -> LinesState {
     True, ["", ..rest] -> rest
     _, segments -> segments
   }
-  text_collect_lines(segments, state.partial, [])
-  |> fn(collected) {
-    let #(reversed_ready, partial, after_cr) = collected
-    LinesState(
-      ..state,
-      ready: list.reverse(reversed_ready),
-      partial:,
-      after_cr:,
-    )
-  }
+  let #(reversed_ready, partial, after_cr) =
+    text_collect_lines(segments, state.partial, [])
+  LinesState(..state, ready: list.reverse(reversed_ready), partial:, after_cr:)
 }
 
 fn text_collect_lines(
@@ -2076,7 +2058,7 @@ fn text_collect_lines(
   }
 }
 
-// Prepends `pieces` to `ready_rev` as complete lines, the first one
+// Prepends `pieces` to `reversed_ready` as complete lines, the first one
 // joined to the carried-over `partial` line.
 fn text_emit_lines(
   pieces: List(String),
@@ -2089,7 +2071,7 @@ fn text_emit_lines(
       list.fold(
         others,
         [text_reverse_concat(text_push_piece(partial, first)), ..reversed_ready],
-        fn(accumulator, line) { [line, ..accumulator] },
+        list.prepend,
       )
   }
 }
@@ -2690,7 +2672,8 @@ fn binary_bytes_pull(
   buffer: BitArray,
 ) -> Step(Result(Int, BinaryError), Stream(Result(Int, BinaryError))) {
   case buffer {
-    <<b:size(8), rest:bits>> -> Next(Ok(b), binary_bytes_active(source, rest))
+    <<byte:size(8), rest:bits>> ->
+      Next(Ok(byte), binary_bytes_active(source, rest))
     _ ->
       case binary_pull(source) {
         Next(Ok(chunk), source_rest) -> binary_bytes_pull(source_rest, chunk)
@@ -3020,8 +3003,8 @@ pub fn fixed_size(
   over stream: Stream(BitArray),
   size size: Int,
 ) -> Result(Stream(Result(BitArray, BinaryError)), ArgumentError) {
-  use _ <- result.try(check_positive_argument("fixed_size", "size", size))
-  Ok(binary_fixed_size_active(stream, binary_nothing_buffered, size))
+  use Nil <- result.map(check_positive_argument("fixed_size", "size", size))
+  binary_fixed_size_active(stream, binary_nothing_buffered, size)
 }
 
 fn binary_fixed_size_active(
@@ -3173,12 +3156,10 @@ fn time_check_duration(
 ///
 /// Available on Erlang only. Require `milliseconds` in `1..4_294_967_295`. The first pull waits one interval; subsequent pulls also wait one interval. Construction starts no timer.
 pub fn ticks(every milliseconds: Int) -> Result(Stream(Int), ArgumentError) {
-  use _ <- result.try(time_check_duration("ticks", milliseconds, 1))
-  Ok({
-    unfold(from: Nil, with: fn(_) {
-      process.sleep(milliseconds)
-      Next(element: pump_now_milliseconds(), state: Nil)
-    })
+  use Nil <- result.map(time_check_duration("ticks", milliseconds, 1))
+  unfold(from: Nil, with: fn(_) {
+    process.sleep(milliseconds)
+    Next(element: pump_now_milliseconds(), state: Nil)
   })
 }
 
@@ -3187,12 +3168,10 @@ pub fn ticks(every milliseconds: Int) -> Result(Stream(Int), ArgumentError) {
 ///
 /// Available on Erlang only. Require `milliseconds` in `1..4_294_967_295`. Each pull waits one interval, including the first. Construction starts no timer.
 pub fn interval(every milliseconds: Int) -> Result(Stream(Nil), ArgumentError) {
-  use _ <- result.try(time_check_duration("interval", milliseconds, 1))
-  Ok({
-    unfold(from: Nil, with: fn(_) {
-      process.sleep(milliseconds)
-      Next(element: Nil, state: Nil)
-    })
+  use Nil <- result.map(time_check_duration("interval", milliseconds, 1))
+  unfold(from: Nil, with: fn(_) {
+    process.sleep(milliseconds)
+    Next(element: Nil, state: Nil)
   })
 }
 
@@ -3208,14 +3187,12 @@ pub fn timeout(
   over stream: Stream(a),
   within milliseconds: Int,
 ) -> Result(Stream(Result(a, Nil)), ArgumentError) {
-  use _ <- result.try(time_check_duration("timeout", milliseconds, 0))
-  Ok({
-    use upstream, _now <- pump_on_first_pull(
-      stream,
-      context: "datastream.timeout",
-    )
-    erlang_source_timeout_pull(upstream, milliseconds)
-  })
+  use Nil <- result.map(time_check_duration("timeout", milliseconds, 0))
+  use upstream, _now <- pump_on_first_pull(
+    stream,
+    context: "datastream.timeout",
+  )
+  erlang_source_timeout_pull(upstream, milliseconds)
 }
 
 @target(erlang)
@@ -3293,17 +3270,15 @@ pub fn debounce(
   over stream: Stream(a),
   quiet_for milliseconds: Int,
 ) -> Result(Stream(a), ArgumentError) {
-  use _ <- result.try(time_check_duration("debounce", milliseconds, 1))
-  Ok({
-    use upstream, _now <- pump_on_first_pull(
-      stream,
-      context: "datastream.debounce",
-    )
-    time_debounce_step(
-      DebounceState(upstream:, latest: None, deadline: 0, upstream_done: False),
-      milliseconds,
-    )
-  })
+  use Nil <- result.map(time_check_duration("debounce", milliseconds, 1))
+  use upstream, _now <- pump_on_first_pull(
+    stream,
+    context: "datastream.debounce",
+  )
+  time_debounce_step(
+    DebounceState(upstream:, latest: None, deadline: 0, upstream_done: False),
+    milliseconds,
+  )
 }
 
 @target(erlang)
@@ -3401,17 +3376,15 @@ pub fn throttle(
   over stream: Stream(a),
   every milliseconds: Int,
 ) -> Result(Stream(a), ArgumentError) {
-  use _ <- result.try(time_check_duration("throttle", milliseconds, 1))
-  Ok({
-    use upstream, _now <- pump_on_first_pull(
-      stream,
-      context: "datastream.throttle",
-    )
-    time_throttle_step(
-      ThrottleState(upstream:, next_window_start: None),
-      milliseconds,
-    )
-  })
+  use Nil <- result.map(time_check_duration("throttle", milliseconds, 1))
+  use upstream, _now <- pump_on_first_pull(
+    stream,
+    context: "datastream.throttle",
+  )
+  time_throttle_step(
+    ThrottleState(upstream:, next_window_start: None),
+    milliseconds,
+  )
 }
 
 @target(erlang)
@@ -3494,23 +3467,21 @@ pub fn sample(
   over stream: Stream(a),
   every milliseconds: Int,
 ) -> Result(Stream(a), ArgumentError) {
-  use _ <- result.try(time_check_duration("sample", milliseconds, 1))
-  Ok({
-    use upstream, now <- pump_on_first_pull(
-      time_with_timestamps(stream),
-      context: "datastream.sample",
-    )
-    time_sample_step(
-      SampleState(
-        upstream:,
-        window_start: now,
-        latest: None,
-        pending: None,
-        upstream_done: False,
-      ),
-      milliseconds,
-    )
-  })
+  use Nil <- result.map(time_check_duration("sample", milliseconds, 1))
+  use upstream, now <- pump_on_first_pull(
+    time_with_timestamps(stream),
+    context: "datastream.sample",
+  )
+  time_sample_step(
+    SampleState(
+      upstream:,
+      window_start: now,
+      latest: None,
+      pending: None,
+      upstream_done: False,
+    ),
+    milliseconds,
+  )
 }
 
 @target(erlang)
@@ -3602,18 +3573,16 @@ pub fn rate_limit(
   every milliseconds: Int,
 ) -> Result(Stream(a), ArgumentError) {
   use _ <- result.try(check_positive_argument("rate_limit", "up_to", count))
-  use _ <- result.try(time_check_duration("rate_limit", milliseconds, 1))
-  Ok({
-    use upstream, now <- pump_on_first_pull(
-      stream,
-      context: "datastream.rate_limit",
-    )
-    time_rate_limit_step(
-      RateState(upstream:, window_start: now, count_in_window: 0),
-      count,
-      milliseconds,
-    )
-  })
+  use Nil <- result.map(time_check_duration("rate_limit", milliseconds, 1))
+  use upstream, now <- pump_on_first_pull(
+    stream,
+    context: "datastream.rate_limit",
+  )
+  time_rate_limit_step(
+    RateState(upstream:, window_start: now, count_in_window: 0),
+    count,
+    milliseconds,
+  )
 }
 
 @target(erlang)
@@ -3685,23 +3654,21 @@ pub fn window_time(
   over stream: Stream(a),
   span milliseconds: Int,
 ) -> Result(Stream(List(a)), ArgumentError) {
-  use _ <- result.try(time_check_duration("window_time", milliseconds, 1))
-  Ok({
-    use upstream, now <- pump_on_first_pull(
-      time_with_timestamps(stream),
-      context: "datastream.window_time",
-    )
-    time_window_step(
-      WindowState(
-        upstream:,
-        buffer: [],
-        window_start: now,
-        pending: None,
-        upstream_done: False,
-      ),
-      milliseconds,
-    )
-  })
+  use Nil <- result.map(time_check_duration("window_time", milliseconds, 1))
+  use upstream, now <- pump_on_first_pull(
+    time_with_timestamps(stream),
+    context: "datastream.window_time",
+  )
+  time_window_step(
+    WindowState(
+      upstream:,
+      buffer: [],
+      window_start: now,
+      pending: None,
+      upstream_done: False,
+    ),
+    milliseconds,
+  )
 }
 
 @target(erlang)
@@ -4472,7 +4439,7 @@ fn pump_new_mailbox() -> Mailbox(message)
 fn pump_send(to mailbox: Mailbox(message), message message: message) -> Nil
 
 @target(erlang)
-/// Wait up to `ms` milliseconds for a message, or for the exit of a
+/// Wait up to `milliseconds` for a message, or for the exit of a
 /// worker whose monitor is a key of `watching`.
 @external(erlang, "datastream_mailbox_ffi", "receive_event")
 fn pump_receive(
@@ -4542,14 +4509,14 @@ fn pump_spawn_pump(
         |> process.select_specific_monitor(consumer_monitor, fn(_) { Stop })
       // A raising source closes what it opened before the worker exits.
       use <- cleanup.guard
-      pump_pump_loop(stream, mailbox, id, selector)
+      pump_loop(stream, mailbox, id, selector)
     })
   let monitor = process.monitor(pid)
   Worker(monitor:, control: process.receive_forever(from: handshake))
 }
 
 @target(erlang)
-fn pump_pump_loop(
+fn pump_loop(
   stream: Stream(a),
   mailbox: Mailbox(#(id, Reply(a))),
   id: id,
@@ -4561,7 +4528,7 @@ fn pump_pump_loop(
       case pull(stream) {
         Next(element, rest) -> {
           pump_send(to: mailbox, message: #(id, Element(element)))
-          pump_pump_loop(rest, mailbox, id, selector)
+          pump_loop(rest, mailbox, id, selector)
         }
         Done -> pump_send(to: mailbox, message: #(id, Exhausted))
       }
@@ -4591,7 +4558,7 @@ fn pump_forget(worker: Worker) -> Nil {
 
 @target(erlang)
 /// Start a process that kills the tasks linked to it when the calling
-/// process exits or when `stop_reaper` is called.
+/// process exits or when `pump_stop_reaper` is called.
 @external(erlang, "datastream_mailbox_ffi", "start_reaper")
 fn pump_start_reaper() -> Pid
 
@@ -4663,7 +4630,7 @@ fn pump_on_first_pull(
 }
 
 @target(erlang)
-/// Wait up to `ms` milliseconds for the next reply, requesting one
+/// Wait up to `milliseconds` for the next reply, requesting one
 /// first unless a request is still unanswered. After `Exhausted` the
 /// pump is finished and must not be used again. A crashed upstream is
 /// re-raised as a panic here.
@@ -4683,7 +4650,7 @@ fn pump_next(
 }
 
 @target(erlang)
-/// Like `next`, without a deadline.
+/// Like `pump_next`, without a deadline.
 fn pump_next_forever(pump: Pump(a)) -> #(Pump(a), Reply(a)) {
   let pump = pump_ensure_requested(pump)
   case
