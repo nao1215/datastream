@@ -1,4 +1,4 @@
-%% Erlang FFI for datastream/erlang/internal/pump.gleam.
+%% Erlang FFI for the worker functions in datastream.gleam.
 %%
 %% A mailbox is a process alias owned by the process that created it.
 %% Worker processes send `{Alias, Message}` to it. Once the owner calls

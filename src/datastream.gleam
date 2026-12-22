@@ -548,14 +548,7 @@ fn stream_append_pull(
 ) -> Step(a, Stream(a)) {
   case pull(first) {
     Next(element, rest) -> Next(element, append(rest, second))
-    Done -> stream_append_pull_second(second)
-  }
-}
-
-fn stream_append_pull_second(stream: Stream(a)) -> Step(a, Stream(a)) {
-  case pull(stream) {
-    Next(element, rest) -> Next(element, rest)
-    Done -> Done
+    Done -> pull(second)
   }
 }
 
@@ -780,10 +773,6 @@ fn stream_zip_pull(
 ///
 /// Empty and single-element streams are unchanged.
 pub fn intersperse(over stream: Stream(a), with separator: a) -> Stream(a) {
-  stream_intersperse_initial(stream, separator)
-}
-
-fn stream_intersperse_initial(stream: Stream(a), separator: a) -> Stream(a) {
   make(
     pull: fn() {
       case pull(stream) {
@@ -2522,18 +2511,10 @@ fn text_utf8_decode_pull(
 ) -> Step(Result(String, Nil), Stream(Result(String, Nil))) {
   case text_extract_run(buffer, source_drained) {
     RunValid(bytes, remaining) ->
-      case bit_array.to_string(bytes) {
-        Ok(text) ->
-          Next(
-            Ok(text),
-            text_utf8_decode_active(source, remaining, source_drained),
-          )
-        Error(_) ->
-          Next(
-            Error(Nil),
-            text_utf8_decode_active(source, remaining, source_drained),
-          )
-      }
+      Next(
+        bit_array.to_string(bytes),
+        text_utf8_decode_active(source, remaining, source_drained),
+      )
     RunInvalid(remaining) ->
       Next(
         Error(Nil),
@@ -2574,13 +2555,8 @@ fn text_do_extract_run(
   source_drained: Bool,
 ) -> Run {
   case text_extract_codepoint(remaining, source_drained), valid_size {
-    DecodeOk(bytes, rest), _ ->
-      text_do_extract_run(
-        buffer,
-        rest,
-        valid_size + bit_array.byte_size(bytes),
-        source_drained,
-      )
+    DecodeOk(size, rest), _ ->
+      text_do_extract_run(buffer, rest, valid_size + size, source_drained)
     DecodeInvalid(rest), 0 -> RunInvalid(rest)
     DecodeNeedMore, 0 -> RunNeedMore
     DecodeDone, 0 -> RunDone
@@ -2602,7 +2578,7 @@ fn text_valid_prefix(
 }
 
 type Decoded {
-  DecodeOk(bytes: BitArray, rest: BitArray)
+  DecodeOk(size: Int, rest: BitArray)
   DecodeInvalid(rest: BitArray)
   DecodeNeedMore
   DecodeDone
@@ -2627,57 +2603,47 @@ fn text_classify_and_extract(
   source_drained: Bool,
 ) -> Decoded {
   case lead {
-    _ if lead < 0x80 -> DecodeOk(<<lead>>, rest)
+    _ if lead < 0x80 -> DecodeOk(1, rest)
     _ if lead < 0xC2 -> DecodeInvalid(rest)
     _ if lead < 0xE0 ->
-      text_collect_continuation(lead, <<>>, rest, 1, source_drained)
+      text_collect_continuation(lead, 0, rest, 1, source_drained)
     _ if lead < 0xF0 ->
-      text_collect_continuation(lead, <<>>, rest, 2, source_drained)
+      text_collect_continuation(lead, 0, rest, 2, source_drained)
     _ if lead < 0xF5 ->
-      text_collect_continuation(lead, <<>>, rest, 3, source_drained)
+      text_collect_continuation(lead, 0, rest, 3, source_drained)
     _ -> DecodeInvalid(rest)
   }
 }
 
+// Skips the continuation bytes after `lead`: `seen` of them so far, `need`
+// still to come.
 fn text_collect_continuation(
   lead: Int,
-  collected: BitArray,
+  seen: Int,
   rest: BitArray,
   need: Int,
   source_drained: Bool,
 ) -> Decoded {
-  case need {
-    0 -> DecodeOk(bit_array.append(<<lead>>, collected), rest)
-    _ -> text_consume_continuation(lead, collected, rest, need, source_drained)
-  }
-}
-
-fn text_consume_continuation(
-  lead: Int,
-  collected: BitArray,
-  rest: BitArray,
-  need: Int,
-  source_drained: Bool,
-) -> Decoded {
-  case rest {
-    <<>> ->
+  case need, rest {
+    0, _ -> DecodeOk(1 + seen, rest)
+    _, <<>> ->
       case source_drained {
         True -> DecodeInvalid(<<>>)
         False -> DecodeNeedMore
       }
-    <<byte:size(8), more:bits>> ->
-      case text_is_continuation(lead, bit_array.byte_size(collected), byte) {
+    _, <<byte:size(8), more:bits>> ->
+      case text_is_continuation(lead, seen, byte) {
         True ->
           text_collect_continuation(
             lead,
-            bit_array.append(collected, <<byte>>),
+            seen + 1,
             more,
             need - 1,
             source_drained,
           )
         False -> DecodeInvalid(rest)
       }
-    _ -> DecodeInvalid(rest)
+    _, _ -> DecodeInvalid(rest)
   }
 }
 
@@ -2776,13 +2742,12 @@ fn binary_take_bytes(
   buffered: Buffered,
   count: Int,
 ) -> Result(#(BitArray, Buffered), Nil) {
-  let joined = case bit_array.byte_size(buffered.joined) >= count {
-    True -> buffered.joined
-    False -> bit_array.concat([buffered.joined, ..list.reverse(buffered.later)])
-  }
-  let later = case joined == buffered.joined {
-    True -> buffered.later
-    False -> []
+  let #(joined, later) = case bit_array.byte_size(buffered.joined) >= count {
+    True -> #(buffered.joined, buffered.later)
+    False -> #(
+      bit_array.concat([buffered.joined, ..list.reverse(buffered.later)]),
+      [],
+    )
   }
   case joined {
     <<taken:bytes-size(count), rest:bits>> ->
@@ -2852,8 +2817,7 @@ fn binary_bytes_pull(
     <<b:size(8), rest:bits>> -> Next(Ok(b), binary_bytes_active(source, rest))
     _ ->
       case binary_pull(source) {
-        Next(Ok(chunk), source_rest) ->
-          binary_bytes_pull(source_rest, bit_array.append(buffer, chunk))
+        Next(Ok(chunk), source_rest) -> binary_bytes_pull(source_rest, chunk)
         Next(Error(error), _) -> Next(Error(error), empty())
         Done -> Done
       }
@@ -3164,19 +3128,10 @@ fn binary_find_delimiter(
   delimiter: BitArray,
   position: Int,
 ) -> Result(Int, Nil) {
-  let buffer_size = bit_array.byte_size(buffer)
-  let delimiter_size = bit_array.byte_size(delimiter)
-  case position + delimiter_size > buffer_size {
-    True -> Error(Nil)
-    False ->
-      case bit_array.slice(buffer, position, delimiter_size) {
-        Ok(window) ->
-          case window == delimiter {
-            True -> Ok(position)
-            False -> binary_find_delimiter(buffer, delimiter, position + 1)
-          }
-        Error(_) -> Error(Nil)
-      }
+  case bit_array.slice(buffer, position, bit_array.byte_size(delimiter)) {
+    Ok(window) if window == delimiter -> Ok(position)
+    Ok(_) -> binary_find_delimiter(buffer, delimiter, position + 1)
+    Error(_) -> Error(Nil)
   }
 }
 
@@ -4311,7 +4266,7 @@ fn parallel_start_merge(
 @target(erlang)
 fn parallel_watch_all(workers: List(#(Int, Worker))) -> Dict(Monitor, Int) {
   list.fold(workers, dict.new(), fn(watching, entry) {
-    dict.insert(watching, pump_monitor_of(entry.1), entry.0)
+    dict.insert(watching, { entry.1 }.monitor, entry.0)
   })
 }
 
@@ -4404,7 +4359,7 @@ fn parallel_merge_forget(run: MergeRun(a), index: Int) -> MergeRun(a) {
       MergeRun(
         ..run,
         workers: dict.delete(run.workers, index),
-        watching: dict.delete(run.watching, pump_monitor_of(worker)),
+        watching: dict.delete(run.watching, worker.monitor),
       )
     }
     Error(_) -> run
@@ -4426,7 +4381,7 @@ fn parallel_request_next(run: MergeRun(a)) -> MergeRun(a) {
       }
       MergeRun(..run, waiting_front: front, waiting_back: back)
     }
-    [] -> MergeRun(..run, waiting_front: [], waiting_back: [])
+    [] -> run
   }
 }
 
@@ -4528,12 +4483,9 @@ fn parallel_race_wait(
 ) -> Step(a, Stream(a)) {
   case pump_receive_forever(from: mailbox, watching:) {
     Received(#(index, Element(element))) -> {
-      let #(winner, losers) = case dict.get(workers, index) {
-        Ok(winner) -> #(Ok(winner), dict.delete(workers, index))
-        Error(_) -> #(Error(Nil), workers)
-      }
+      let losers = dict.delete(workers, index)
       let Nil = dict.each(losers, fn(_, loser) { pump_stop(loser) })
-      case winner {
+      case dict.get(workers, index) {
         Ok(winner) ->
           Next(
             element,
@@ -4542,7 +4494,7 @@ fn parallel_race_wait(
               cell:,
               index:,
               winner:,
-              watching: dict.from_list([#(pump_monitor_of(winner), index)]),
+              watching: dict.from_list([#(winner.monitor, index)]),
             )),
           )
         Error(_) ->
@@ -4730,11 +4682,6 @@ fn pump_pump_loop(
         Done -> pump_send(to: mailbox, message: #(id, Exhausted))
       }
   }
-}
-
-@target(erlang)
-fn pump_monitor_of(worker: Worker) -> Monitor {
-  worker.monitor
 }
 
 @target(erlang)
