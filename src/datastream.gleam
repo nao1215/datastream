@@ -123,45 +123,17 @@ pub fn resource(
   next next: fn(s) -> Step(a, s),
   close close: fn(s) -> Nil,
 ) -> Stream(a) {
-  Stream(
-    pull: fn() {
-      let initial = open()
-      pull_resource(initial, next, close, resource_cell(initial, close))
-    },
-    close: noop,
-  )
+  make(pull: fn() { start_resource(open(), next, close) }, close: noop)
 }
 
 // One cell per run holds the cleanup for the latest state, so the state is
 // closed once even if a callback raises before a continuation is returned.
-fn resource_cell(state: s, close: fn(s) -> Nil) -> cleanup.Cell {
-  cleanup.new(fn() { close(state) })
-}
-
-/// Variant of `resource` whose `open` may fail. On `Error(e)` the
-/// stream emits exactly one element produced by `on_open_error(e)`
-/// and halts; `close` is NOT called (no opened state exists, so the
-/// `open` callback is responsible for rolling back any partial
-/// acquisition). On `Ok(state)` behaviour follows `resource`.
-///
-/// Used by `try_resource` to wrap an opening failure as a stream element.
-fn resource_with_open_error(
-  open open: fn() -> Result(s, open_error),
-  next next: fn(s) -> Step(a, s),
-  close close: fn(s) -> Nil,
-  on_open_error on_open_error: fn(open_error) -> a,
-) -> Stream(a) {
-  Stream(
-    pull: fn() {
-      case open() {
-        Ok(state) ->
-          pull_resource(state, next, close, resource_cell(state, close))
-        Error(e) ->
-          Next(on_open_error(e), Stream(pull: fn() { Done }, close: noop))
-      }
-    },
-    close: noop,
-  )
+fn start_resource(
+  state: s,
+  next: fn(s) -> Step(a, s),
+  close: fn(s) -> Nil,
+) -> Step(a, Stream(a)) {
+  pull_resource(state, next, close, cleanup.new(fn() { close(state) }))
 }
 
 fn pull_resource(
@@ -370,17 +342,22 @@ pub fn try_resource(
   next next: fn(state) -> Step(Result(a, next_error), state),
   close close: fn(state) -> Nil,
 ) -> Stream(Result(a, ResourceError(open_error, next_error))) {
-  resource_with_open_error(
-    open: open,
-    next: fn(state) {
-      case next(state) {
-        Done -> Done
-        Next(Ok(value), next_state) -> Next(Ok(value), next_state)
-        Next(Error(e), next_state) -> Next(Error(ReadFailed(e)), next_state)
+  let next = fn(state) {
+    case next(state) {
+      Done -> Done
+      Next(Ok(value), next_state) -> Next(Ok(value), next_state)
+      Next(Error(reason), next_state) ->
+        Next(Error(ReadFailed(reason)), next_state)
+    }
+  }
+  make(
+    pull: fn() {
+      case open() {
+        Ok(state) -> start_resource(state, next, close)
+        Error(reason) -> Next(Error(OpenFailed(reason)), empty())
       }
     },
-    close: close,
-    on_open_error: fn(e) { Error(OpenFailed(e)) },
+    close: noop,
   )
 }
 
@@ -428,24 +405,17 @@ fn stream_filter_pull(
 ///
 /// Zero or negative counts produce an empty stream. Consuming that stream does not open a fresh lazy resource. For an already active shared broadcast consumer, it releases that consumer when pulled.
 pub fn take(over stream: Stream(a), up_to count: Int) -> Stream(a) {
-  case count < 0 {
-    True -> stream_take_active(stream, 0)
-    False -> stream_take_active(stream, count)
-  }
-}
-
-fn stream_take_active(stream: Stream(a), count: Int) -> Stream(a) {
   make(
     pull: fn() {
-      case count {
-        0 -> {
+      case count <= 0 {
+        True -> {
           close(stream)
           Done
         }
-        _ ->
+        False ->
           case pull(stream) {
             Next(element, rest) ->
-              Next(element, stream_take_active(rest, count - 1))
+              Next(element, take(over: rest, up_to: count - 1))
             Done -> Done
           }
       }
@@ -458,16 +428,9 @@ fn stream_take_active(stream: Stream(a), count: Int) -> Stream(a) {
 ///
 /// Zero or negative counts return the original stream. Construction does not open or pull the source.
 pub fn drop(over stream: Stream(a), up_to count: Int) -> Stream(a) {
-  case count < 0 {
-    True -> stream_drop_active(stream, 0)
-    False -> stream_drop_active(stream, count)
-  }
-}
-
-fn stream_drop_active(stream: Stream(a), count: Int) -> Stream(a) {
-  case count {
-    0 -> stream
-    _ ->
+  case count <= 0 {
+    True -> stream
+    False ->
       make(pull: fn() { stream_drop_pull(stream, count) }, close: fn() {
         close(stream)
       })
@@ -605,13 +568,17 @@ fn stream_flat_map_active(
   make(
     pull: fn() { stream_flat_map_pull(inner, outer, transform) },
     close: fn() {
-      case inner {
-        Some(inner) -> close(inner)
-        None -> Nil
-      }
+      stream_close_optional(inner)
       close(outer)
     },
   )
+}
+
+fn stream_close_optional(stream: Option(Stream(a))) -> Nil {
+  case stream {
+    Some(stream) -> close(stream)
+    None -> Nil
+  }
 }
 
 // One self-recursive loop over both streams, so the JavaScript target
@@ -816,18 +783,10 @@ fn stream_intersperse_pending(
 
 /// Run `effect` for each requested element and yield the element unchanged.
 pub fn tap(over stream: Stream(a), with effect: fn(a) -> Nil) -> Stream(a) {
-  make(
-    pull: fn() {
-      case pull(stream) {
-        Next(element, rest) -> {
-          effect(element)
-          Next(element, tap(over: rest, with: effect))
-        }
-        Done -> Done
-      }
-    },
-    close: fn() { close(stream) },
-  )
+  map(over: stream, with: fn(element) {
+    effect(element)
+    element
+  })
 }
 
 /// Collapse each run of equal adjacent elements to one element.
@@ -896,19 +855,13 @@ type BufferState(a) {
 
 fn stream_buffer_active(state: BufferState(a)) -> Stream(a) {
   make(pull: fn() { stream_buffer_pull(state) }, close: fn() {
-    case state.upstream {
-      Some(upstream) -> close(upstream)
-      None -> Nil
-    }
+    stream_close_optional(state.upstream)
   })
 }
 
 fn stream_buffer_pull(state: BufferState(a)) -> Step(a, Stream(a)) {
   let state = stream_buffer_fill(state)
-  let #(front, back) = case state.front {
-    [] -> #(list.reverse(state.back), [])
-    _ -> #(state.front, state.back)
-  }
+  let #(front, back) = core_refill_front(state.front, state.back)
   case front {
     [] -> Done
     [head, ..front] ->
@@ -957,10 +910,7 @@ fn stream_interrupt_active(
   signal: Option(Stream(Bool)),
 ) -> Stream(a) {
   make(pull: fn() { stream_interrupt_pull(stream, signal) }, close: fn() {
-    case signal {
-      Some(signal) -> close(signal)
-      None -> Nil
-    }
+    stream_close_optional(signal)
     close(stream)
   })
 }
@@ -992,10 +942,7 @@ fn stream_interrupt_pull_stream(
   case pull(stream) {
     Next(element, rest) -> Next(element, stream_interrupt_active(rest, signal))
     Done -> {
-      case signal {
-        Some(signal) -> close(signal)
-        None -> Nil
-      }
+      stream_close_optional(signal)
       Done
     }
   }
@@ -1183,14 +1130,8 @@ fn stream_broadcast_pull(shared: Shared(a), consumer_id: Int) -> Step(a, Nil) {
           stream_broadcast_raise_broken()
         }
       }
-    Ok(BroadcastClosing(terminal, pending)) -> {
-      ref.set(
-        shared.state,
-        BroadcastClosing(
-          terminal:,
-          pending: list.filter(pending, fn(index) { index != consumer_id }),
-        ),
-      )
+    Ok(BroadcastClosing(..)) -> {
+      stream_broadcast_finish(shared, consumer_id)
       Done
     }
     Ok(BroadcastPulling(consumers, policy)) ->
@@ -1260,7 +1201,7 @@ fn stream_broadcast_after_pull(
   case ref.get(shared.state), step {
     Ok(BroadcastPulling(consumers, policy)), Done -> {
       let consumers = stream_broadcast_cancel(consumers, consumer_id)
-      case list.any(consumers, fn(consumer) { consumer.active }) {
+      case stream_any_active(consumers) {
         True ->
           ref.set(
             shared.state,
@@ -1271,7 +1212,7 @@ fn stream_broadcast_after_pull(
       Done
     }
     Ok(BroadcastPulling(consumers, policy)), Next(element, rest) ->
-      case list.any(consumers, fn(consumer) { consumer.active }) {
+      case stream_any_active(consumers) {
         False -> {
           ref.delete(shared.state)
           close(rest)
@@ -1399,7 +1340,7 @@ fn stream_broadcast_finish(shared: Shared(a), consumer_id: Int) -> Nil {
       stream_broadcast_remove_pending(shared, terminal, pending, consumer_id)
     Ok(BroadcastBroken(consumers)) -> {
       let consumers = stream_broadcast_cancel(consumers, consumer_id)
-      case list.any(consumers, fn(consumer) { consumer.active }) {
+      case stream_any_active(consumers) {
         True -> ref.set(shared.state, BroadcastBroken(consumers:))
         False -> ref.delete(shared.state)
       }
@@ -1422,7 +1363,7 @@ fn stream_broadcast_finish(shared: Shared(a), consumer_id: Int) -> Nil {
       )
     Ok(BroadcastRunning(upstream, consumers, policy)) -> {
       let consumers = stream_broadcast_cancel(consumers, consumer_id)
-      case list.any(consumers, fn(consumer) { consumer.active }), upstream {
+      case stream_any_active(consumers), upstream {
         True, _ ->
           ref.set(
             shared.state,
@@ -1443,7 +1384,7 @@ fn stream_broadcast_finish(shared: Shared(a), consumer_id: Int) -> Nil {
 fn stream_broadcast_abandon(shared: Shared(a)) -> Nil {
   case ref.get(shared.state) {
     Ok(BroadcastPulling(consumers, _)) ->
-      case list.any(consumers, fn(consumer) { consumer.active }) {
+      case stream_any_active(consumers) {
         True -> ref.set(shared.state, BroadcastBroken(consumers:))
         False -> ref.delete(shared.state)
       }
@@ -1459,6 +1400,10 @@ fn stream_broadcast_raise_broken() -> Step(a, Nil) {
   cleanup.raise(
     "datastream: the upstream shared by these consumers raised while another consumer was reading it",
   )
+}
+
+fn stream_any_active(consumers: List(Consumer(a))) -> Bool {
+  list.any(consumers, fn(consumer) { consumer.active })
 }
 
 fn stream_broadcast_cancel(
@@ -1489,10 +1434,7 @@ fn stream_pop_queued_loop(
     [], _ -> InactiveConsumer
     [Consumer(active: False, ..), ..], 0 -> InactiveConsumer
     [consumer, ..rest], 0 -> {
-      let #(front, back) = case consumer.front {
-        [] -> #(list.reverse(consumer.back), [])
-        front -> #(front, consumer.back)
-      }
+      let #(front, back) = core_refill_front(consumer.front, consumer.back)
       case front {
         [element, ..front] -> {
           let consumer =
@@ -1847,15 +1789,7 @@ pub fn reduce(
 ///
 /// Run the source's callbacks through completion. The input must terminate.
 pub fn drain(stream: Stream(a)) -> Nil {
-  use <- cleanup.guard
-  terminal_drain(stream)
-}
-
-fn terminal_drain(stream: Stream(a)) -> Nil {
-  case pull(stream) {
-    Next(_, rest) -> terminal_drain(rest)
-    Done -> Nil
-  }
+  fold(over: stream, from: Nil, with: fn(_, _) { Nil })
 }
 
 /// Return whether every element satisfies the predicate.
@@ -1865,22 +1799,7 @@ pub fn all(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Bool {
-  use <- cleanup.guard
-  terminal_all(stream, predicate)
-}
-
-fn terminal_all(stream: Stream(a), predicate: fn(a) -> Bool) -> Bool {
-  case pull(stream) {
-    Done -> True
-    Next(element, rest) ->
-      case predicate(element) {
-        True -> terminal_all(rest, predicate)
-        False -> {
-          close(rest)
-          False
-        }
-      }
-  }
+  !any(over: stream, satisfying: fn(element) { !predicate(element) })
 }
 
 /// Return whether any element satisfies the predicate.
@@ -1890,22 +1809,7 @@ pub fn any(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Bool {
-  use <- cleanup.guard
-  terminal_any(stream, predicate)
-}
-
-fn terminal_any(stream: Stream(a), predicate: fn(a) -> Bool) -> Bool {
-  case pull(stream) {
-    Done -> False
-    Next(element, rest) ->
-      case predicate(element) {
-        True -> {
-          close(rest)
-          True
-        }
-        False -> terminal_any(rest, predicate)
-      }
-  }
+  stream |> find(satisfying: predicate) |> result.is_ok
 }
 
 /// Return the first element satisfying the predicate and close the remaining stream.
@@ -1984,15 +1888,7 @@ fn terminal_do_collect_result(
 ///
 /// Consume the whole stream and return `#(successes, errors)`. The input must terminate.
 pub fn partition_result(stream: Stream(Result(a, e))) -> #(List(a), List(e)) {
-  let #(values, errors) =
-    fold(over: stream, from: #([], []), with: fn(accumulator, value) {
-      let #(values, errors) = accumulator
-      case value {
-        Ok(value) -> #([value, ..values], errors)
-        Error(error) -> #(values, [error, ..errors])
-      }
-    })
-  #(list.reverse(values), list.reverse(errors))
+  partition_map(over: stream, with: fn(value) { value })
 }
 
 /// Apply `split` to each element and collect its two result branches.
@@ -2017,18 +1913,7 @@ pub fn partition_map(
 ///
 /// The input must terminate for this call to return.
 pub fn each(over stream: Stream(a), with effect: fn(a) -> Nil) -> Nil {
-  use <- cleanup.guard
-  terminal_each(stream, effect)
-}
-
-fn terminal_each(stream: Stream(a), effect: fn(a) -> Nil) -> Nil {
-  case pull(stream) {
-    Done -> Nil
-    Next(element, rest) -> {
-      effect(element)
-      terminal_each(rest, effect)
-    }
-  }
+  fold(over: stream, from: Nil, with: fn(_, element) { effect(element) })
 }
 
 /// Run an effect for each element until one fails or the source finishes.
@@ -2699,16 +2584,7 @@ fn text_utf8_decode_lossy_pull(
 ///
 /// An empty string produces an empty binary.
 pub fn utf8_encode(over stream: Stream(String)) -> Stream(BitArray) {
-  make(
-    pull: fn() {
-      case pull(stream) {
-        Next(text, rest) ->
-          Next(bit_array.from_string(text), utf8_encode(over: rest))
-        Done -> Done
-      }
-    },
-    close: fn() { close(stream) },
-  )
+  map(over: stream, with: bit_array.from_string)
 }
 
 // --- buffered bytes -------------------------------------------------------
@@ -3195,6 +3071,15 @@ fn core_close_unless_drained(source: Stream(a), drained drained: Bool) -> Nil {
   }
 }
 
+/// Prepare a two-list queue for popping: once `front` is empty, `back`
+/// takes its place in pull order.
+fn core_refill_front(front: List(a), back: List(a)) -> #(List(a), List(a)) {
+  case front {
+    [] -> #(list.reverse(back), [])
+    _ -> #(front, back)
+  }
+}
+
 /// Split newest-first `chunks` into the newest ones that together hold
 /// at least `wanted` bytes, as measured by `size`, and the older rest.
 /// Used by the delimiter searches to keep only the input a delimiter
@@ -3586,6 +3471,20 @@ fn time_with_timestamps(stream: Stream(a)) -> Stream(#(Int, a)) {
 }
 
 @target(erlang)
+/// Take the element that arrived too late for the previous window, or wait
+/// for the next one until `deadline`.
+fn time_next_arrival(
+  upstream: Pump(#(Int, a)),
+  pending: Option(#(Int, a)),
+  deadline: Int,
+) -> #(Pump(#(Int, a)), Result(Reply(#(Int, a)), Nil)) {
+  case pending {
+    Some(arrival) -> #(upstream, Ok(Element(arrival)))
+    None -> pump_next(upstream, within: time_milliseconds_until(deadline))
+  }
+}
+
+@target(erlang)
 /// Emit the most recent element at each time-window boundary.
 ///
 /// Available on Erlang only. Require `milliseconds` in `1..4_294_967_295`. A window with no input emits nothing. If the source finishes with a pending value, emit it immediately without waiting for the next boundary. Pull the source in a worker, so it must not require the caller's process.
@@ -3641,10 +3540,8 @@ fn time_sample_wait(
   milliseconds: Int,
 ) -> Step(a, Stream(a)) {
   let deadline = state.window_start + milliseconds
-  let #(upstream, reply) = case state.pending {
-    Some(element) -> #(state.upstream, Ok(Element(element)))
-    None -> pump_next(state.upstream, within: time_milliseconds_until(deadline))
-  }
+  let #(upstream, reply) =
+    time_next_arrival(state.upstream, state.pending, deadline)
   let state = SampleState(..state, upstream:, pending: None)
   case reply, state.latest {
     Ok(Element(#(arrived, element))), _ if arrived < deadline ->
@@ -3831,11 +3728,8 @@ fn time_window_step(
       )
     False, _ -> {
       let deadline = state.window_start + milliseconds
-      let #(upstream, reply) = case state.pending {
-        Some(element) -> #(state.upstream, Ok(Element(element)))
-        None ->
-          pump_next(state.upstream, within: time_milliseconds_until(deadline))
-      }
+      let #(upstream, reply) =
+        time_next_arrival(state.upstream, state.pending, deadline)
       let state = WindowState(..state, upstream:, pending: None)
       case reply {
         Ok(Element(#(arrived, element))) if arrived < deadline ->
@@ -3888,19 +3782,15 @@ fn parallel_check_arguments(
     "max_workers",
     max_workers,
   ))
-  use _ <- result.try(parallel_check_buffer(function, max_buffer))
+  use _ <- result.try(check_positive_argument(
+    function,
+    "max_buffer",
+    max_buffer,
+  ))
   case max_buffer >= max_workers {
     True -> Ok(Nil)
     False -> Error(BufferLessThanWorkers(max_workers:, max_buffer:))
   }
-}
-
-@target(erlang)
-fn parallel_check_buffer(
-  function: String,
-  max_buffer: Int,
-) -> Result(Nil, ArgumentError) {
-  check_positive_argument(function, "max_buffer", max_buffer)
 }
 
 // --- map_unordered / map_ordered ---------------------------------------------
@@ -3954,20 +3844,13 @@ pub fn map_unordered(
   max_buffer max_buffer: Int,
   with transform: fn(a) -> b,
 ) -> Result(Stream(b), ArgumentError) {
-  use Nil <- result.map(parallel_check_arguments(
+  parallel_map(
+    stream,
     "map_unordered",
     max_workers,
     max_buffer,
-  ))
-  parallel_map_stream(
-    stream,
-    MapSettings(
-      context: "datastream.map_unordered",
-      transform:,
-      max_workers:,
-      max_buffer:,
-      order: CompletionOrder,
-    ),
+    CompletionOrder,
+    transform,
   )
 }
 
@@ -3983,30 +3866,40 @@ pub fn map_ordered(
   max_buffer max_buffer: Int,
   with transform: fn(a) -> b,
 ) -> Result(Stream(b), ArgumentError) {
-  use Nil <- result.map(parallel_check_arguments(
+  parallel_map(
+    stream,
     "map_ordered",
     max_workers,
     max_buffer,
-  ))
-  parallel_map_stream(
-    stream,
-    MapSettings(
-      context: "datastream.map_ordered",
-      transform:,
-      max_workers:,
-      max_buffer:,
-      order: InputOrder,
-    ),
+    InputOrder,
+    transform,
   )
 }
 
 @target(erlang)
 /// The mailbox and workers are created on the first pull, in the
 /// process that pulls, so every run starts clean.
-fn parallel_map_stream(
+fn parallel_map(
   stream: Stream(a),
-  settings: MapSettings(a, b),
-) -> Stream(b) {
+  function: String,
+  max_workers: Int,
+  max_buffer: Int,
+  order: Order,
+  transform: fn(a) -> b,
+) -> Result(Stream(b), ArgumentError) {
+  use Nil <- result.map(parallel_check_arguments(
+    function,
+    max_workers,
+    max_buffer,
+  ))
+  let settings =
+    MapSettings(
+      context: "datastream." <> function,
+      transform:,
+      max_workers:,
+      max_buffer:,
+      order:,
+    )
   make(
     pull: fn() {
       let mailbox = pump_new_mailbox()
@@ -4045,10 +3938,7 @@ fn parallel_map_active(run: MapRun(a, b)) -> Stream(b) {
 @target(erlang)
 /// Close the upstream unless it is drained and stop the workers.
 fn parallel_map_abort(run: MapRun(a, b)) -> Nil {
-  case run.source_drained {
-    True -> Nil
-    False -> close(run.source)
-  }
+  core_close_unless_drained(run.source, drained: run.source_drained)
   parallel_stop_tasks(run)
 }
 
@@ -4181,22 +4071,15 @@ pub fn each_unordered(
   max_buffer max_buffer: Int,
   with effect: fn(a) -> Nil,
 ) -> Result(Nil, ArgumentError) {
-  use Nil <- result.map(parallel_check_arguments(
+  parallel_map(
+    stream,
     "each_unordered",
     max_workers,
     max_buffer,
-  ))
-  parallel_map_stream(
-    stream,
-    MapSettings(
-      context: "datastream.each_unordered",
-      transform: effect,
-      max_workers:,
-      max_buffer:,
-      order: CompletionOrder,
-    ),
+    CompletionOrder,
+    effect,
   )
-  |> drain
+  |> result.map(drain)
 }
 
 // --- merge ---------------------------------------------------------------
@@ -4230,7 +4113,11 @@ pub fn merge(
   streams streams: List(Stream(a)),
   max_buffer max_buffer: Int,
 ) -> Result(Stream(a), ArgumentError) {
-  use Nil <- result.map(parallel_check_buffer("merge", max_buffer))
+  use Nil <- result.map(check_positive_argument(
+    "merge",
+    "max_buffer",
+    max_buffer,
+  ))
   make(
     pull: fn() {
       parallel_merge_step(parallel_start_merge(streams, max_buffer))
@@ -4369,10 +4256,7 @@ fn parallel_merge_forget(run: MergeRun(a), index: Int) -> MergeRun(a) {
 @target(erlang)
 /// Hand the freed request to the pump that has waited longest.
 fn parallel_request_next(run: MergeRun(a)) -> MergeRun(a) {
-  let #(front, back) = case run.waiting_front {
-    [] -> #(list.reverse(run.waiting_back), [])
-    front -> #(front, run.waiting_back)
-  }
+  let #(front, back) = core_refill_front(run.waiting_front, run.waiting_back)
   case front {
     [index, ..front] -> {
       case dict.get(run.workers, index) {
