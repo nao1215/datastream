@@ -1764,7 +1764,15 @@ pub fn reduce(
 ///
 /// Run the source's callbacks through completion. The input must terminate.
 pub fn drain(stream: Stream(a)) -> Nil {
-  fold(over: stream, from: Nil, with: fn(_, _) { Nil })
+  use <- cleanup.guard
+  terminal_drain(stream)
+}
+
+fn terminal_drain(stream: Stream(a)) -> Nil {
+  case pull(stream) {
+    Next(_, rest) -> terminal_drain(rest)
+    Done -> Nil
+  }
 }
 
 /// Return whether every element satisfies the predicate.
@@ -1774,7 +1782,22 @@ pub fn all(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Bool {
-  !any(over: stream, satisfying: fn(element) { !predicate(element) })
+  use <- cleanup.guard
+  terminal_all(stream, predicate)
+}
+
+fn terminal_all(stream: Stream(a), predicate: fn(a) -> Bool) -> Bool {
+  case pull(stream) {
+    Done -> True
+    Next(element, rest) ->
+      case predicate(element) {
+        True -> terminal_all(rest, predicate)
+        False -> {
+          close(rest)
+          False
+        }
+      }
+  }
 }
 
 /// Return whether any element satisfies the predicate.
@@ -1888,7 +1911,18 @@ pub fn partition_map(
 ///
 /// The input must terminate for this call to return.
 pub fn each(over stream: Stream(a), with effect: fn(a) -> Nil) -> Nil {
-  fold(over: stream, from: Nil, with: fn(_, element) { effect(element) })
+  use <- cleanup.guard
+  terminal_each(stream, effect)
+}
+
+fn terminal_each(stream: Stream(a), effect: fn(a) -> Nil) -> Nil {
+  case pull(stream) {
+    Done -> Nil
+    Next(element, rest) -> {
+      effect(element)
+      terminal_each(rest, effect)
+    }
+  }
 }
 
 /// Run an effect for each element until one fails or the source finishes.
