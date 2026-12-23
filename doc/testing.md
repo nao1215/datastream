@@ -45,6 +45,6 @@ The survivors are grouped by cause. Timing (10): the deadlines and windows of `s
 <!-- mutation:start -->
 | Module | Killed | Lived | Timed out | Score |
 |---|---:|---:|---:|---:|
-| `datastream` | 126 | 22 | 0 | 85.1% |
-| all | 126 | 22 | 0 | 85.1% |
+| `datastream` | 128 | 22 | 0 | 85.3% |
+| all | 128 | 22 | 0 | 85.3% |
 <!-- mutation:end -->
