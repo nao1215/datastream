@@ -1807,7 +1807,22 @@ pub fn any(
   over stream: Stream(a),
   satisfying predicate: fn(a) -> Bool,
 ) -> Bool {
-  stream |> find(satisfying: predicate) |> result.is_ok
+  use <- cleanup.guard
+  terminal_any(stream, predicate)
+}
+
+fn terminal_any(stream: Stream(a), predicate: fn(a) -> Bool) -> Bool {
+  case pull(stream) {
+    Done -> False
+    Next(element, rest) ->
+      case predicate(element) {
+        True -> {
+          close(rest)
+          True
+        }
+        False -> terminal_any(rest, predicate)
+      }
+  }
 }
 
 /// Return the first element satisfying the predicate and close the remaining stream.
@@ -1886,7 +1901,15 @@ fn terminal_collect_result(
 ///
 /// Consume the whole stream and return `#(successes, errors)`. The input must terminate.
 pub fn partition_result(stream: Stream(Result(a, e))) -> #(List(a), List(e)) {
-  partition_map(over: stream, with: fn(value) { value })
+  let #(values, errors) =
+    fold(over: stream, from: #([], []), with: fn(accumulator, value) {
+      let #(values, errors) = accumulator
+      case value {
+        Ok(value) -> #([value, ..values], errors)
+        Error(error) -> #(values, [error, ..errors])
+      }
+    })
+  #(list.reverse(values), list.reverse(errors))
 }
 
 /// Apply `split` to each element and collect its two result branches.
@@ -2570,7 +2593,16 @@ pub fn utf8_decode_lossy(over stream: Stream(BitArray)) -> Stream(String) {
 ///
 /// An empty string produces an empty binary.
 pub fn utf8_encode(over stream: Stream(String)) -> Stream(BitArray) {
-  map(over: stream, with: bit_array.from_string)
+  Stream(
+    pull: fn() {
+      case pull(stream) {
+        Next(text, rest) ->
+          Next(bit_array.from_string(text), utf8_encode(over: rest))
+        Done -> Done
+      }
+    },
+    close: fn() { close(stream) },
+  )
 }
 
 // --- buffered bytes -------------------------------------------------------
@@ -2991,10 +3023,16 @@ fn binary_find_delimiter(
   delimiter: BitArray,
   position: Int,
 ) -> Result(Int, Nil) {
-  case bit_array.slice(buffer, position, bit_array.byte_size(delimiter)) {
-    Ok(window) if window == delimiter -> Ok(position)
-    Ok(_) -> binary_find_delimiter(buffer, delimiter, position + 1)
-    Error(_) -> Error(Nil)
+  let size = bit_array.byte_size(delimiter)
+  // A pattern, not `bit_array.slice`: on Erlang a slice past the end raises
+  // and catches an exception, which every chunk without a match would pay.
+  case buffer {
+    <<_:bytes-size(position), window:bytes-size(size), _:bits>> ->
+      case window == delimiter {
+        True -> Ok(position)
+        False -> binary_find_delimiter(buffer, delimiter, position + 1)
+      }
+    _ -> Error(Nil)
   }
 }
 
