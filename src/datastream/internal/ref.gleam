@@ -1,6 +1,6 @@
 //// Cross-target mutable reference cell, internal to the library.
 ////
-//// Almost every combinator in `datastream/stream` is pure and needs no
+//// Almost every combinator in `datastream` is pure and needs no
 //// shared state. The exceptions are `broadcast` and `unzip`, where two
 //// or more consumer streams must share access to a single upstream and
 //// per-consumer queues — and where pulling from one consumer must
@@ -22,57 +22,31 @@
 //// object. The slot lives until `delete` is called, so the owner must
 //// delete it once the shared state is no longer needed.
 
-pub opaque type Ref(a) {
-  Ref(handle: Handle(a))
-}
-
-/// Phantom-typed handle to the FFI-side mutable cell. The `a`
-/// parameter is purely advisory — neither the BEAM process dict nor
-/// the JavaScript object enforces it — but it lets the public surface
-/// keep `Ref(a)` typed.
-type Handle(a)
-
-@external(erlang, "datastream_ref_ffi", "new_ref")
-@external(javascript, "./ref_ffi.mjs", "new_ref")
-fn do_new(value: a) -> Handle(a)
-
-@external(erlang, "datastream_ref_ffi", "get_ref")
-@external(javascript, "./ref_ffi.mjs", "get_ref")
-fn do_get(handle: Handle(a)) -> Result(a, Nil)
-
-@external(erlang, "datastream_ref_ffi", "set_ref")
-@external(javascript, "./ref_ffi.mjs", "set_ref")
-fn do_set(handle: Handle(a), value: a) -> Nil
-
-@external(erlang, "datastream_ref_ffi", "delete_ref")
-@external(javascript, "./ref_ffi.mjs", "delete_ref")
-fn do_delete(handle: Handle(a)) -> Nil
+/// A mutable cell holding a value of type `a`.
+pub type Ref(a)
 
 /// Allocate a new mutable cell holding `value`.
+@external(erlang, "datastream_ref_ffi", "new_ref")
+@external(javascript, "./ref_ffi.mjs", "new_ref")
 @internal
-pub fn new(value: a) -> Ref(a) {
-  Ref(handle: do_new(value))
-}
+pub fn new(value: a) -> Ref(a)
 
 /// Read the current value of `ref`, or `Error(Nil)` once it has been
 /// deleted.
+@external(erlang, "datastream_ref_ffi", "get_ref")
+@external(javascript, "./ref_ffi.mjs", "get_ref")
 @internal
-pub fn get(ref: Ref(a)) -> Result(a, Nil) {
-  let Ref(handle) = ref
-  do_get(handle)
-}
+pub fn get(ref: Ref(a)) -> Result(a, Nil)
 
-/// Overwrite `ref` with `value`. Returns `Nil`.
+/// Overwrite `ref` with `value`.
+@external(erlang, "datastream_ref_ffi", "set_ref")
+@external(javascript, "./ref_ffi.mjs", "set_ref")
 @internal
-pub fn set(ref: Ref(a), value: a) -> Nil {
-  let Ref(handle) = ref
-  do_set(handle, value)
-}
+pub fn set(ref: Ref(a), value: a) -> Nil
 
 /// Drop the value held by `ref`, releasing it. Later `get` calls return
 /// `Error(Nil)`.
+@external(erlang, "datastream_ref_ffi", "delete_ref")
+@external(javascript, "./ref_ffi.mjs", "delete_ref")
 @internal
-pub fn delete(ref: Ref(a)) -> Nil {
-  let Ref(handle) = ref
-  do_delete(handle)
-}
+pub fn delete(ref: Ref(a)) -> Nil
